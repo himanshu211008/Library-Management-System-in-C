@@ -24,11 +24,6 @@ typedef struct {
     char student[NAME_LEN];
     Date issue;
 } Issue;
-typedef struct {
-    int id;
-    char book[NAME_LEN], author[NAME_LEN], student[NAME_LEN];
-    Date issue;
-} LegacyBook;
 
 /* ---------- Input & Utility Helpers ---------- */
 
@@ -97,6 +92,26 @@ static FILE *openDB(const char *mode) {
     return openFile(FILE_NAME, mode);
 }
 
+static void validateRecordFile(const char *path, size_t recordSize) {
+    FILE *fp = openFile(path, "rb");
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fclose(fp);
+        perror(path);
+        exit(EXIT_FAILURE);
+    }
+
+    long size = ftell(fp);
+    fclose(fp);
+    if (size < 0) {
+        perror(path);
+        exit(EXIT_FAILURE);
+    }
+    if (size % (long)recordSize != 0) {
+        fprintf(stderr, "%s contains an incomplete record.\n", path);
+        exit(EXIT_FAILURE);
+    }
+}
+
 static int isValidName(const char *s) {
     if (!s[0]) return 0;
     for (; *s; s++)
@@ -157,79 +172,6 @@ static int findInventoryBook(int id, InventoryBook *result) {
     return 0;
 }
 
-static void migrateLegacyBooks(void) {
-    FILE *source = fopen(FILE_NAME, "rb");
-    if (!source) return;
-    if (fseek(source, (long)sizeof(Header), SEEK_SET) != 0) {
-        fclose(source);
-        fprintf(stderr, "Could not read legacy book records.\n");
-        exit(EXIT_FAILURE);
-    }
-
-    LegacyBook oldBook;
-    while (fread(&oldBook, sizeof(oldBook), 1, source) == 1) {
-        if (oldBook.id <= 0 || !oldBook.book[0] || !oldBook.author[0] ||
-            !oldBook.student[0]) continue;
-
-        InventoryBook book;
-        FILE *inventory = openFile(INVENTORY_FILE, "rb+");
-        int found = 0;
-        while (fread(&book, sizeof(book), 1, inventory) == 1) {
-            if (book.id == oldBook.id) {
-                book.totalCopies++;
-                if (fseek(inventory, -(long)sizeof(book), SEEK_CUR) != 0 ||
-                    fwrite(&book, sizeof(book), 1, inventory) != 1) {
-                    fclose(inventory);
-                    fclose(source);
-                    fprintf(stderr, "Could not migrate legacy inventory.\n");
-                    exit(EXIT_FAILURE);
-                }
-                found = 1;
-                break;
-            }
-        }
-        if (ferror(inventory)) {
-            fclose(inventory);
-            fclose(source);
-            fprintf(stderr, "Could not read inventory during migration.\n");
-            exit(EXIT_FAILURE);
-        }
-        if (!found) {
-            memset(&book, 0, sizeof(book));
-            book.id = oldBook.id;
-            memcpy(book.book, oldBook.book, sizeof(book.book));
-            memcpy(book.author, oldBook.author, sizeof(book.author));
-            book.totalCopies = 1;
-            if (fwrite(&book, sizeof(book), 1, inventory) != 1) {
-                fclose(inventory);
-                fclose(source);
-                fprintf(stderr, "Could not migrate legacy inventory.\n");
-                exit(EXIT_FAILURE);
-            }
-        }
-        fclose(inventory);
-
-        Issue issue = {0};
-        issue.id = oldBook.id;
-        memcpy(issue.student, oldBook.student, sizeof(issue.student));
-        issue.issue = oldBook.issue;
-        FILE *issues = openFile(ISSUES_FILE, "ab");
-        if (fwrite(&issue, sizeof(issue), 1, issues) != 1) {
-            fclose(issues);
-            fclose(source);
-            fprintf(stderr, "Could not migrate legacy issue records.\n");
-            exit(EXIT_FAILURE);
-        }
-        fclose(issues);
-    }
-    if (ferror(source)) {
-        fclose(source);
-        fprintf(stderr, "Error reading legacy book records.\n");
-        exit(EXIT_FAILURE);
-    }
-    fclose(source);
-}
-
 static void initCatalog(void) {
     FILE *fp = fopen(INVENTORY_FILE, "rb");
     if (fp) {
@@ -237,7 +179,6 @@ static void initCatalog(void) {
     } else {
         fp = openFile(INVENTORY_FILE, "wb");
         fclose(fp);
-        migrateLegacyBooks();
     }
 
     fp = fopen(ISSUES_FILE, "rb");
@@ -247,6 +188,9 @@ static void initCatalog(void) {
         fp = openFile(ISSUES_FILE, "wb");
         fclose(fp);
     }
+
+    validateRecordFile(INVENTORY_FILE, sizeof(InventoryBook));
+    validateRecordFile(ISSUES_FILE, sizeof(Issue));
 }
 
 static void initDB(void) {
